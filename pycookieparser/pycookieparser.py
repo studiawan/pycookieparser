@@ -148,7 +148,7 @@ class PyCookieParser(object):
                     f.write(cookie_string + '\n')
         
         elif output_type == 'csv':
-            with open(file_name + '.csv', 'w') as f:
+            with open(file_name + '.csv', 'w', newline='') as f:
                 writer = csv.writer(f)
                 writer.writerow(['name', 
                                  'value', 
