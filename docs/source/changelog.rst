@@ -1,6 +1,21 @@
 Changelog
 =========
 
+Version 0.0.3 (2026-12-29)
+---------------------------
+
+Features
+^^^^^^^^
+
+- Cookie flags now include the **SameSite** policy as stored on the device (``SameSite=None``, ``SameSite=Lax``, or ``SameSite=Strict``).
+
+Bug Fixes
+^^^^^^^^^
+
+- Cookie flags are now decoded bit by bit, so ``Secure`` and ``HttpOnly`` are kept when other bits are set. ``Unknown`` is only added for bits that are not recognized.
+- The command-line tool now exits with code 1 when the input file cannot be parsed, or when a directory is missing or has no valid cookie files.
+- Prevented blank rows in CSV output on Windows by opening CSV files with ``newline=''``.
+
 Version 0.0.2 (2026-07-15)
 ---------------------------
 

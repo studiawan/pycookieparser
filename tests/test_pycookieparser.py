@@ -1,6 +1,8 @@
 import os
 import json
 import csv
+import subprocess
+import sys
 import pytest
 from struct import pack
 from time import time, gmtime, strftime
@@ -61,7 +63,39 @@ def test_get_cookie_flag():
     assert parser._get_cookie_flag(1) == 'Secure'
     assert parser._get_cookie_flag(4) == 'HttpOnly'
     assert parser._get_cookie_flag(5) == 'Secure; HttpOnly'
-    assert parser._get_cookie_flag(10) == 'Unknown'
+    assert parser._get_cookie_flag(2) == 'Unknown'
+
+
+@pytest.mark.parametrize('flag, expected', [
+    # SameSite values from the format notes
+    (32, 'SameSite=None'),
+    (40, 'SameSite=Lax'),
+    (56, 'SameSite=Strict'),
+    # The same values without bit 32, as found in the dataset
+    (8, 'SameSite=Lax'),
+    (24, 'SameSite=Strict'),
+    # Combined with Secure and HttpOnly
+    (12, 'HttpOnly; SameSite=Lax'),
+    (13, 'Secure; HttpOnly; SameSite=Lax'),
+    (25, 'Secure; SameSite=Strict'),
+    (33, 'Secure; SameSite=None'),
+])
+def test_get_cookie_flag_same_site(flag, expected):
+    parser = PyCookieParser("non_existent_file")
+    assert parser._get_cookie_flag(flag) == expected
+
+
+@pytest.mark.parametrize('flag, expected', [
+    (3, 'Secure; Unknown'),
+    (10, 'SameSite=Lax; Unknown'),
+    (16, 'Unknown'),
+    (48, 'Unknown'),
+    (64, 'Unknown'),
+    (101, 'Secure; HttpOnly; SameSite=None; Unknown'),
+])
+def test_get_cookie_flag_reports_unrecognized_bits_as_unknown(flag, expected):
+    parser = PyCookieParser("non_existent_file")
+    assert parser._get_cookie_flag(flag) == expected
 
 # Test: Reading strings and chunks
 
@@ -409,3 +443,94 @@ def test_batch_processing_full_dataset():
     assert total_cookies == 389
 
 
+def test_dataset_same_site_distribution():
+    if not os.path.exists('dataset'):
+        pytest.skip("dataset directory not found")
+
+    results = PyCookieParser.batch_process('dataset')
+    all_cookies = [cookie for cookies in results.values() for cookie in cookies]
+    summary = PyCookieParser.summarize_cookies(all_cookies)
+
+    assert summary['flag_distribution'] == {
+        '': 147,
+        'Secure': 33,
+        'HttpOnly': 172,
+        'Secure; HttpOnly': 22,
+        'HttpOnly; SameSite=Lax': 6,
+        'Secure; HttpOnly; SameSite=Lax': 1,
+        'Secure; SameSite=Strict': 2,
+        'Secure; SameSite=None': 6,
+    }
+
+# Test: Command-line exit code
+
+VALID_COOKIE_FILE = 'tests/fdda2f81cc0b838dc00e3050b14da7ef2d835f3c'
+
+
+def _run_cli(*args):
+    """Helper to run the command-line tool in a separate process."""
+    return subprocess.run(
+        [sys.executable, '-m', 'pycookieparser.pycookieparser', *map(str, args)],
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_cli_single_file_success_exits_zero(tmp_path):
+    result = _run_cli('-i', VALID_COOKIE_FILE, '-t', 'json', '-o', tmp_path)
+    assert result.returncode == 0
+    assert len(list(tmp_path.iterdir())) == 1
+
+
+def test_cli_missing_file_exits_one(tmp_path):
+    result = _run_cli('-i', tmp_path / 'missing', '-t', 'json', '-o', tmp_path)
+    assert result.returncode == 1
+    assert 'Failed to open the cookie file' in result.stdout
+
+
+def test_cli_non_cookie_file_exits_one(tmp_path):
+    input_file = tmp_path / 'notes.txt'
+    input_file.write_text('this is not a cookie file')
+    result = _run_cli('-i', input_file, '-t', 'json', '-o', tmp_path / 'out')
+    assert result.returncode == 1
+    assert 'is not a binary cookie file' in result.stdout
+
+
+def test_cli_truncated_cookie_file_exits_one(tmp_path):
+    input_file = tmp_path / 'truncated'
+    with open(VALID_COOKIE_FILE, 'rb') as f:
+        input_file.write_bytes(f.read(100))
+    result = _run_cli('-i', input_file, '-t', 'json', '-o', tmp_path / 'out')
+    assert result.returncode == 1
+    assert 'Failed to read the cookie file' in result.stdout
+
+
+def test_cli_valid_file_without_cookies_exits_zero(tmp_path):
+    input_file = tmp_path / 'empty'
+    input_file.write_bytes(b'cook' + pack('>i', 0))
+    result = _run_cli('-i', input_file, '-t', 'json', '-o', tmp_path / 'out')
+    assert result.returncode == 0
+
+
+def test_cli_batch_skips_invalid_files_and_exits_zero(tmp_path):
+    input_dir = tmp_path / 'in'
+    input_dir.mkdir()
+    with open(VALID_COOKIE_FILE, 'rb') as f:
+        (input_dir / 'valid').write_bytes(f.read())
+    (input_dir / 'notes.txt').write_text('this is not a cookie file')
+    result = _run_cli('-d', input_dir, '-t', 'json', '-o', tmp_path / 'out')
+    assert result.returncode == 0
+
+
+def test_cli_batch_missing_directory_exits_one(tmp_path):
+    result = _run_cli('-d', tmp_path / 'missing', '-t', 'json', '-o', tmp_path / 'out')
+    assert result.returncode == 1
+    assert 'Directory not found' in result.stdout
+
+
+def test_cli_batch_without_valid_files_exits_one(tmp_path):
+    input_dir = tmp_path / 'in'
+    input_dir.mkdir()
+    result = _run_cli('-d', input_dir, '-t', 'json', '-o', tmp_path / 'out')
+    assert result.returncode == 1
+    assert 'No valid cookie files found' in result.stdout

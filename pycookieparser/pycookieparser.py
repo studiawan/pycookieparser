@@ -2,6 +2,7 @@ import json
 import csv
 import argparse
 import os
+import sys
 from struct import unpack
 from time import strftime, gmtime
 from collections import Counter
@@ -23,6 +24,18 @@ class PyCookieParser(object):
     :param file_name: The name of the cookie file.
     :type file_name: str
     """
+
+    # SameSite values 32, 40, and 56 are documented in
+    # https://gist.github.com/creachadair/ba843bd92c2cfc78dc5e1a53b44775a3
+    # 8 and 24 are inferred: the same values without bit 32, seen in iOS cookie files.
+    SAME_SITE_MASK = 8 | 16 | 32
+    SAME_SITE_POLICIES = {
+        32: 'None',
+        40: 'Lax',
+        56: 'Strict',
+        8: 'Lax',
+        24: 'Strict',
+    }
     
     def __init__(self, file_name: str):
         self.file_name = file_name
@@ -464,26 +477,41 @@ class PyCookieParser(object):
         """
         Determine the cookie flag.
 
+        The flag is a bit field: 1 is Secure, 4 is HttpOnly, and the bits
+        8, 16, and 32 together hold the SameSite policy.
+        Any other value that is set is reported as 'Unknown' after the known flags.
+
         :param flag: The flag to determine.
         :type flag: int
 
-        :return: The cookie flag as a string. If the flag is not recognized, returns 'Unknown'.
+        :return: The cookie flags joined with '; ', or an empty string if no bit is set.
         :rtype: str
         """
         
-        if flag == 0:
-            return ''
-        elif flag == 1:
-            return 'Secure'
-        elif flag == 4:
-            return 'HttpOnly'
-        elif flag == 5:
-            return 'Secure; HttpOnly'
-        else:
-            return 'Unknown'
+        names = []
+        if flag & 1:
+            names.append('Secure')
+        if flag & 4:
+            names.append('HttpOnly')
+
+        same_site = flag & self.SAME_SITE_MASK
+        if same_site in self.SAME_SITE_POLICIES:
+            names.append('SameSite=' + self.SAME_SITE_POLICIES[same_site])
+            same_site = 0
+
+        if same_site or flag & ~(1 | 4 | self.SAME_SITE_MASK):
+            names.append('Unknown')
+
+        return '; '.join(names)
 
 
-def main():
+def main() -> int:
+    """
+    Run the command-line interface.
+
+    :return: The exit code: 0 on success, 1 if no cookie file could be parsed.
+    :rtype: int
+    """
     # command option
     parser = argparse.ArgumentParser(description='iOS binary cookie parser.')
     parser.add_argument('-i', '--input_path', action='store', help='Input file path')
@@ -509,7 +537,7 @@ def main():
 
         if not results:
             print('No valid cookie files found in the directory.')
-            return
+            return 1
 
         all_cookies = []
         for file_name, cookies in results.items():
@@ -522,7 +550,7 @@ def main():
             summary = PyCookieParser.summarize_cookies(all_cookies)
             _print_summary(summary)
 
-        return
+        return 0
 
     # single file mode
     cookie_parser = PyCookieParser(arguments.input_path)
@@ -530,6 +558,9 @@ def main():
     cookie_parser.open_file()
     cookies = cookie_parser.read_cookie_file()
     cookie_parser.close_file()
+
+    if cookies is None:
+        return 1
 
     # get cookie file name
     file_name = os.path.basename(arguments.input_path)
@@ -542,6 +573,8 @@ def main():
         if arguments.summary:
             summary = PyCookieParser.summarize_cookies(cookies)
             _print_summary(summary)
+
+    return 0
 
 
 def _print_summary(summary: dict) -> None:
@@ -562,4 +595,4 @@ def _print_summary(summary: dict) -> None:
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())
