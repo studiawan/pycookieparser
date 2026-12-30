@@ -13,7 +13,7 @@ import os
 project = 'pycookieparser'
 copyright = '2026, Hudan Studiawan'
 author = 'Hudan Studiawan'
-release = '0.0.3'
+release = '0.0.4'
 
 sys.path.insert(0, os.path.abspath(os.path.join("..", "..", "pycookieparser")))
 
